@@ -1,0 +1,76 @@
+name: Vendor Check
+
+# Re-vendors DuckDB from an external checkout and builds the result on macOS and
+# Windows. The regular ODBC workflow builds the committed src/duckdb, so the
+# `vendor.py --duckdb` path on these platforms has no coverage (it only runs on
+# ubuntu in Vendor.yml). This guards the cross-platform issues from #468.
+
+on:
+  pull_request:
+    paths:
+      - 'vendor.py'
+      - 'CMakeLists.txt.in'
+      - '.github/workflows/VendorCheck.yml'
+  workflow_dispatch:
+    inputs:
+      duckdb-sha:
+        description: 'Vendor Specific DuckDB SHA'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  vendor-build:
+    name: Re-vendor and build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          repository: duckdb/duckdb
+          path: .git/duckdb
+          fetch-depth: 0
+
+      - name: Checkout engine rev
+        if: ${{ inputs.duckdb-sha != '' }}
+        working-directory: .git/duckdb
+        shell: bash
+        env:
+          DUCKDB_SHA: ${{ inputs.duckdb-sha }}
+        run: git checkout "${DUCKDB_SHA}"
+
+      - name: Vendor sources
+        shell: bash
+        run: |
+          rm -rf src/duckdb
+          python vendor.py --duckdb .git/duckdb
+          rm -rf .git/duckdb
+
+      # macOS: the jemalloc misconfiguration is a compile-time include error, so a build is needed to catch it.
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GEN: ninja
+          ODBC_CONFIG: ${{ github.workspace }}/build/unixodbc/build/bin/odbc_config
+        run: |
+          brew install -q ninja
+          ./scripts/install_unixodbc.sh
+          make release
+
+      # Windows: the backslash-escape failure is a configure-time CMake parse error, so configuring is enough to catch it.
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
